@@ -12,6 +12,11 @@ import {
 } from "./errors";
 import { appendQuery, buildUrl } from "./url";
 
+// Identify the SDK to our own API. Edge bot rules ban some runtimes' default
+// client UA outright (Cloudflare 1010 on `Python-urllib/*`), and a request with
+// no identity of its own inherits whatever the runtime happens to send.
+const SDK_USER_AGENT = "zpi-sdk/0.6.0";
+
 export type HttpMethod = "GET" | "POST";
 
 // GET, not POST: 175 of the catalog's 181 endpoints are GET, so guessing POST
@@ -72,6 +77,7 @@ function buildRequest(
   const headers: Record<string, string> = {
     ...config.defaultHeaders,
     ...descriptor.headers,
+    "User-Agent": SDK_USER_AGENT,
     "x-api-key": config.apiKey,
   };
   if (descriptor.idempotencyKey) {
@@ -232,6 +238,7 @@ export async function requestContent<T = unknown>(
 ): Promise<T> {
   const headers: Record<string, string> = {
     ...config.defaultHeaders,
+    "User-Agent": SDK_USER_AGENT,
     "x-api-key": config.apiKey,
   };
   const url = appendQuery(opts.url, opts.params);
@@ -275,6 +282,7 @@ export async function requestBare<T = unknown>(
   const headers: Record<string, string> = {
     ...config.defaultHeaders,
     ...descriptor.headers,
+    "User-Agent": SDK_USER_AGENT,
     "x-api-key": config.apiKey,
   };
   if (descriptor.idempotencyKey) {
