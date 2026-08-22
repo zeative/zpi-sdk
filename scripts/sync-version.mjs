@@ -13,4 +13,17 @@ if (next === src && !src.includes(`"${version}"`)) {
 	process.exit(1);
 }
 writeFileSync(path, next);
-console.log(`sync-version: VERSION → ${version}`);
+
+// The User-Agent carries the same version; left alone it silently ships a stale one.
+const uaPath = "src/core/http.ts";
+const ua = readFileSync(uaPath, "utf8");
+const uaNext = ua.replace(
+	/const SDK_USER_AGENT = "zpi-sdk\/[^"]*";/,
+	`const SDK_USER_AGENT = "zpi-sdk/${version}";`
+);
+if (uaNext === ua && !ua.includes(`zpi-sdk/${version}`)) {
+	console.error("sync-version: SDK_USER_AGENT line not found");
+	process.exit(1);
+}
+writeFileSync(uaPath, uaNext);
+console.log(`sync-version: VERSION + User-Agent → ${version}`);
