@@ -1,6 +1,6 @@
 <div align="center">
 
-<img alt="zpi-sdk" src="https://zapi.ink/favicon/web-app-manifest-192x192.png" width="80">
+<img alt="zpi-sdk" src="https://raw.githubusercontent.com/zeative/zpi-sdk/main/.github/assets/logo.png" width="80" height="80">
 
 <h1>zpi-sdk</h1>
 

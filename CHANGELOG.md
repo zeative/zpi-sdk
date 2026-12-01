@@ -1,5 +1,11 @@
 # zpi-sdk
 
+## 1.0.1
+
+### Patch Changes
+
+- The README logo loads again on npm and GitHub: it is served from this repository instead of the website, whose image could be refused to GitHub's and npm's image proxies.
+
 ## 1.0.0
 
 ### Major Changes

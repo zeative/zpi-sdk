@@ -619,7 +619,7 @@ declare class Zpi {
     toJSON(): Record<string, never>;
 }
 
-declare const VERSION = "1.0.0";
+declare const VERSION = "<version>";
 
 export { type Account, ArgsOf, type Bulk, type BulkInput, type BulkItem, type BulkItemStatus, type BulkJob, type BulkJobStatus, type BulkRunOptions, type BulkSubmission, type BulkSubmitOptions, type BulkWaitOptions, type CacheStatus, Catalog, EndpointId, Params, ParamsOf, type RateWindow, RequestOptions, type ResponseMeta, ResultOf, RunOptions, type StreamChunk, type Usage, VERSION, Zpi, ZpiOptions, ZpiPromise, ZpiStream };
 

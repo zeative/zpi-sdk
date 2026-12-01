@@ -1,6 +1,6 @@
 {
   "name": "zpi-sdk",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "The TypeScript SDK for Zapi: call any scraper, stream, run bulk jobs, verify webhooks. Zero dependencies; Node, Bun, Deno, browsers and edge.",
   "keywords": [
     "zapi",

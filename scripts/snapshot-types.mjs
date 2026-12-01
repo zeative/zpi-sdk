@@ -17,7 +17,13 @@ if (!existsSync("dist/index.d.ts")) {
 
 // Chunk names carry a content hash; it would make every unrelated change look like a diff.
 const unhash = (s) => s.replace(/([a-z]+)-[A-Za-z0-9_-]{8}(\.js|\.d\.ts)/g, "$1-HASH$2");
-const norm = (s) => s.replace(/\r\n/g, "\n").replace(/[ \t]+$/gm, "").replace(/\n+$/, "");
+// The package version is a literal in the declarations; a release bump is not an API change.
+const norm = (s) =>
+	s
+		.replace(/\r\n/g, "\n")
+		.replace(/declare const VERSION = "[^"]*";/g, 'declare const VERSION = "<version>";')
+		.replace(/[ \t]+$/gm, "")
+		.replace(/\n+$/, "");
 
 const files = readdirSync("dist")
 	.filter((f) => f.endsWith(".d.ts") && !f.startsWith("cli"))
