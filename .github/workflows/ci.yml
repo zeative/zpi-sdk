@@ -4,6 +4,8 @@ on:
   push:
   pull_request:
 
+# Dependencies come from bun.lock (the repo's packageManager is bun); the
+# scripts themselves run on Node, the runtime the package is published for.
 jobs:
   ci:
     runs-on: ubuntu-latest
@@ -13,10 +15,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.11
 
       - name: Install
-        run: npm install
+        run: bun install --frozen-lockfile
 
       - name: Typecheck (tsgo, fast)
         run: npm run typecheck
@@ -42,7 +47,7 @@ jobs:
       - name: Dist node-builtin scan (zero-dep core gate)
         run: npm run dist:scan
 
-      - name: Size limit (gzip budget)
+      - name: Size limit
         run: npm run size
 
       - name: Type-surface snapshot check
@@ -62,16 +67,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-
-      - name: Install
-        run: npm install
 
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.11
 
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
+
+      - name: Install
+        run: bun install --frozen-lockfile
 
       - name: Runtime matrix (Node + Bun + Deno + browser-proxy)
         run: npm run verify:runtimes
