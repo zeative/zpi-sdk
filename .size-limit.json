@@ -1,4 +1,5 @@
 [
-  { "name": "ESM core", "path": "dist/index.mjs", "limit": "5 KB" },
-  { "name": "CJS core", "path": "dist/index.cjs", "limit": "5 KB" }
+  { "name": "ESM core", "path": "dist/index.mjs", "limit": "6 KB" },
+  { "name": "CJS core", "path": "dist/index.cjs", "limit": "6 KB" },
+  { "name": "webhooks", "path": "dist/webhooks.mjs", "limit": "2 KB" }
 ]

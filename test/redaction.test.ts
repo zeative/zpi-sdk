@@ -1,30 +1,33 @@
-import { describe, expect, it, vi } from "vitest";
-import { ZpiClient } from "../src/client";
-import { buildDescriptor } from "../src/resources/exec";
+import { inspect } from "node:util";
+import { describe, expect, it } from "vitest";
+import { fixtures } from "./fixtures";
+import { client, json, mockFetch } from "./helpers";
 
-const API_KEY = "super-secret-api-key-123";
+const KEY = "zpi_test_secret";
 
-describe("redaction", () => {
-  it("apiKey is absent from JSON.stringify(client)", () => {
-    const client = new ZpiClient({ apiKey: API_KEY });
-    expect(JSON.stringify(client).includes(API_KEY)).toBe(false);
-  });
+describe("the API key never leaks", () => {
+	it("not through JSON.stringify or console.log of the client", () => {
+		const zpi = client(mockFetch(json({})).fetch);
+		expect(JSON.stringify(zpi)).toBe("{}");
+		expect(inspect(zpi, { depth: 5 })).not.toContain(KEY);
+	});
 
-  it("apiKey is absent from a serialized request descriptor", () => {
-    const desc = buildDescriptor("cat:s", "ep", { a: 1 }, { method: "POST" });
-    expect(JSON.stringify(desc).includes(API_KEY)).toBe(false);
-  });
+	it("not through any error", async () => {
+		for (const f of Object.values(fixtures)) {
+			const { fetch } = mockFetch(json(f.body, f.status, f.headers));
+			const err = await client(fetch, { maxRetries: 0 })
+				.run("a:b/c")
+				.catch((e: unknown) => e);
+			expect(JSON.stringify(err)).not.toContain(KEY);
+			expect(inspect(err, { depth: 5 })).not.toContain(KEY);
+		}
+	});
 
-  it("apiKey does not surface on the happy-path resolved value", async () => {
-    const f = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ project: "p", data: { ok: 1 }, timestamp: "t" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        })
-    );
-    const client = new ZpiClient({ apiKey: API_KEY, fetch: f });
-    const out = await client.run("cat:s", "ep");
-    expect(JSON.stringify(out).includes(API_KEY)).toBe(false);
-  });
+	it("not through a network error", async () => {
+		const { fetch } = mockFetch(new TypeError("fetch failed"));
+		const err = await client(fetch, { maxRetries: 0 })
+			.run("a:b/c")
+			.catch((e: unknown) => e);
+		expect(inspect(err, { depth: 5 })).not.toContain(KEY);
+	});
 });

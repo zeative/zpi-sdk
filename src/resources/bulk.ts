@@ -1,223 +1,208 @@
-// bulk.* — submit a bulk job (auto-reused Idempotency-Key) and await its terminal
-// result via .wait() polling. Both submit + poll funnel through the SAME core/http
-// `requestBare` seam (bare bodies, no envelope unwrap). Web-standard only:
-// `crypto.randomUUID()` is a global (Node 20+/Bun/Deno/browsers) — NOT a node import.
-import type { ResolvedConfig } from "../core/config";
-import { requestBare } from "../core/http";
-import { ZpiAbortError, ZpiTimeoutError } from "../core/errors";
+// zpi.bulk: submit many inputs to one endpoint as a server-side job, then wait.
+import type { Config } from "../core/config";
+import { ZpiTimeoutError } from "../core/errors";
+import { parseId, pathOf } from "../core/id";
+import { encodeParams } from "../core/params";
+import { sendJson, sleep } from "../core/transport";
+import { num, obj, str } from "../core/util";
+import type { EndpointId, Params, ParamsOf, RequestOptions, ResultOf } from "../types";
 
-// Prisma enums (verified from zpi-backend schema).
-export type BulkJobStatus =
-  | "QUEUED"
-  | "RUNNING"
-  | "COMPLETED"
-  | "FAILED"
-  | "CANCELLED";
-
+export type BulkJobStatus = "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
 export type BulkItemStatus = "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED";
 
-// Terminal job statuses — .wait() resolves on any of these (FAILED/CANCELLED
-// resolve, they do NOT throw; per-item failures live in items[]).
-export const TERMINAL_STATUSES: readonly BulkJobStatus[] = [
-  "COMPLETED",
-  "FAILED",
-  "CANCELLED",
-];
+/** One input: the endpoint's params, or a URL string as shorthand for `{ url }`. */
+export type BulkInput<P = Params> = P | string;
 
-function isTerminal(status: string): boolean {
-  return (TERMINAL_STATUSES as readonly string[]).includes(status);
+// biome-ignore lint/suspicious/noExplicitAny: results are untyped unless declared
+export interface BulkItem<T = any> {
+	/** The params this item ran with. */
+	params: Params | null;
+	/** Display key the server derived (url, id, q, username…). */
+	url: string | null;
+	status: BulkItemStatus;
+	data: T | null;
+	error: unknown;
+	latencyMs: number | null;
 }
 
-// A single item to submit. `url` is the common case; arbitrary params pass through.
-export interface BulkItem {
-  url?: string;
-  params?: Record<string, unknown>;
-  [key: string]: unknown;
+// biome-ignore lint/suspicious/noExplicitAny: results are untyped unless declared
+export interface BulkJob<T = any> {
+	id: string;
+	status: BulkJobStatus;
+	total: number;
+	succeeded: number;
+	failed: number;
+	scraper?: string;
+	endpoint?: string;
+	createdAt?: string;
+	startedAt?: string | null;
+	completedAt?: string | null;
+	/** Zap price per item and the batch's ceiling (each item is charged like a call). */
+	zap?: { perItem: number; estimate: number };
+	items: BulkItem<T>[];
 }
 
-// Per-item result in a job status body.
-export interface BulkItemResult {
-  url?: string;
-  params?: Record<string, unknown>;
-  status: BulkItemStatus;
-  data?: unknown;
-  error?: unknown;
-  latencyMs?: number;
+export interface BulkSubmitOptions extends RequestOptions {
+	/** Reused across retries so a retry never creates a second job. Generated when omitted. */
+	idempotencyKey?: string;
 }
 
-// The bare status body returned by GET /v1/bulk/:jobId.
-export interface BulkJobData {
-  jobId: string;
-  status: BulkJobStatus;
-  total: number;
-  succeeded?: number;
-  failed?: number;
-  scraperSlug?: string;
-  endpointSlug?: string;
-  createdAt?: string;
-  startedAt?: string;
-  completedAt?: string;
-  pollUrl?: string;
-  items?: BulkItemResult[];
+export interface BulkWaitOptions {
+	signal?: AbortSignal;
+	/** Give up waiting after this many ms (the job keeps running server-side). */
+	timeout?: number;
+	/** First poll delay in ms; later polls back off to 5s. Default `1000`. */
+	pollInterval?: number;
+	/** Called after every poll. */
+	onProgress?: (job: BulkJob) => void;
 }
 
-export interface BulkSubmitOpts {
-  idempotencyKey?: string;
-  signal?: AbortSignal;
-  timeoutMs?: number;
-  headers?: Record<string, string>;
+export interface BulkRunOptions extends BulkWaitOptions {
+	idempotencyKey?: string;
+	headers?: Record<string, string>;
 }
 
-export interface BulkWaitOpts {
-  signal?: AbortSignal;
-  timeoutMs?: number;
-  pollIntervalMs?: number;
-  onProgress?: (job: BulkJobData) => void;
+/** A submitted job. `wait()` for the result, or `get()` its current state. */
+// biome-ignore lint/suspicious/noExplicitAny: results are untyped unless declared
+export interface BulkSubmission<T = any> {
+	id: string;
+	status: BulkJobStatus;
+	total: number;
+	/** Upper bound of what the batch costs, when the server says. */
+	quota?: { unit: string; perItem: number; estimate: number };
+	wait(options?: BulkWaitOptions): Promise<BulkJob<T>>;
+	get(options?: RequestOptions): Promise<BulkJob<T>>;
 }
 
-const BACKOFF_CAP_MS = 5000;
-const DEFAULT_POLL_BASE_MS = 500;
+const TERMINAL = new Set<string>(["COMPLETED", "FAILED", "CANCELLED"]);
+const MAX_POLL_MS = 5_000;
 
-function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(toAbortError(signal.reason));
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(toAbortError(signal?.reason));
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-function toAbortError(reason: unknown): ZpiAbortError {
-  return new ZpiAbortError("Request aborted", reason);
-}
-
-// A handle over a submitted bulk job. Carries the 202 body fields + `.wait()`.
-// NOTE: a client-side timeout/abort on .wait() leaves the job RUNNING server-side.
-export class BulkJob {
-  readonly jobId: string;
-  readonly pollUrl?: string;
-  readonly status?: BulkJobStatus;
-  readonly total?: number;
-  private readonly config: ResolvedConfig;
-
-  constructor(config: ResolvedConfig, body: Record<string, unknown>) {
-    this.config = config;
-    this.jobId = String(body.jobId);
-    this.pollUrl =
-      typeof body.pollUrl === "string" ? body.pollUrl : undefined;
-    this.status =
-      typeof body.status === "string"
-        ? (body.status as BulkJobStatus)
-        : undefined;
-    this.total = typeof body.total === "number" ? body.total : undefined;
-  }
-
-  // Poll GET /v1/bulk/:jobId until a terminal status, firing onProgress each poll.
-  // Resolves with the final job (incl. items[]). FAILED/CANCELLED RESOLVE; only
-  // transport/timeout/abort throw. Honors timeoutMs (→ ZpiTimeoutError) + signal
-  // (→ ZpiAbortError); the job keeps running server-side after a client abort.
-  async wait(opts: BulkWaitOpts = {}): Promise<BulkJobData> {
-    const { signal, timeoutMs, pollIntervalMs, onProgress } = opts;
-    const base = pollIntervalMs ?? DEFAULT_POLL_BASE_MS;
-    const deadline =
-      timeoutMs !== undefined ? Date.now() + timeoutMs : undefined;
-
-    for (let poll = 0; ; poll++) {
-      if (signal?.aborted) throw toAbortError(signal.reason);
-      if (deadline !== undefined && Date.now() >= deadline) {
-        throw new ZpiTimeoutError(
-          `Bulk wait timed out after ${timeoutMs}ms`
-        );
-      }
-
-      const remaining =
-        deadline !== undefined ? deadline - Date.now() : undefined;
-      const job = await statusOf(this.config, this.jobId, {
-        signal,
-        timeoutMs:
-          remaining !== undefined ? Math.max(1, remaining) : undefined,
-      });
-
-      onProgress?.(job);
-
-      if (isTerminal(job.status)) return job;
-
-      if (deadline !== undefined && Date.now() >= deadline) {
-        throw new ZpiTimeoutError(
-          `Bulk wait timed out after ${timeoutMs}ms`
-        );
-      }
-
-      const backoff =
-        Math.min(BACKOFF_CAP_MS, base * 2 ** poll) + Math.random() * base;
-      const wait =
-        deadline !== undefined
-          ? Math.min(backoff, Math.max(0, deadline - Date.now()))
-          : backoff;
-      await abortableSleep(wait, signal);
-    }
-  }
-}
-
-function statusOf(
-  config: ResolvedConfig,
-  jobId: string,
-  opts: { signal?: AbortSignal; timeoutMs?: number }
-): Promise<BulkJobData> {
-  const base = config.baseURL.replace(/\/+$/, "");
-  return requestBare<BulkJobData>(config, {
-    url: `${base}/v1/bulk/${encodeURIComponent(jobId)}`,
-    method: "GET",
-    signal: opts.signal,
-    timeoutMs: opts.timeoutMs,
-  });
+function toJob(body: unknown): BulkJob {
+	const b = obj(body);
+	const zap = obj(b.zap);
+	return {
+		id: String(b.jobId ?? ""),
+		status: (str(b.status) ?? "QUEUED") as BulkJobStatus,
+		total: num(b.total) ?? 0,
+		succeeded: num(b.succeeded) ?? 0,
+		failed: num(b.failed) ?? 0,
+		scraper: str(b.scraperSlug),
+		endpoint: str(b.endpointSlug),
+		createdAt: str(b.createdAt),
+		startedAt: (b.startedAt as string | null | undefined) ?? null,
+		completedAt: (b.completedAt as string | null | undefined) ?? null,
+		zap: b.zap ? { perItem: num(zap.perItem) ?? 0, estimate: num(zap.estimate) ?? 0 } : undefined,
+		items: (Array.isArray(b.items) ? b.items : []).map((raw) => {
+			const it = obj(raw);
+			return {
+				params: (it.params as Params | null | undefined) ?? null,
+				url: str(it.url) ?? null,
+				status: (str(it.status) ?? "QUEUED") as BulkItemStatus,
+				data: it.data ?? null,
+				error: it.error ?? null,
+				latencyMs: num(it.latencyMs) ?? null,
+			};
+		}),
+	};
 }
 
 export interface Bulk {
-  submit(
-    projectKey: string,
-    endpoint: string,
-    items: BulkItem[],
-    opts?: BulkSubmitOpts
-  ): Promise<BulkJob>;
-  status(
-    jobId: string,
-    opts?: { signal?: AbortSignal; timeoutMs?: number }
-  ): Promise<BulkJobData>;
+	/**
+	 * Submit a batch and wait for it to finish. Resolves with the final job, also
+	 * when it ended `FAILED`; per-item outcomes are in `items`.
+	 *
+	 * @example
+	 * const job = await zpi.bulk.run("social:instagram/profile", [{ username: "a" }, { username: "b" }], {
+	 *   onProgress: (j) => console.log(`${j.succeeded + j.failed}/${j.total}`),
+	 * });
+	 * for (const item of job.items) console.log(item.status, item.data ?? item.error);
+	 */
+	run<Id extends EndpointId>(
+		id: Id,
+		items: BulkInput<ParamsOf<Id>>[],
+		options?: BulkRunOptions,
+	): Promise<BulkJob<ResultOf<Id>>>;
+	/** Submit a batch without waiting. An `Idempotency-Key` makes retries safe. */
+	submit<Id extends EndpointId>(
+		id: Id,
+		items: BulkInput<ParamsOf<Id>>[],
+		options?: BulkSubmitOptions,
+	): Promise<BulkSubmission<ResultOf<Id>>>;
+	/** Read a job's current state, including per-item results. */
+	get(jobId: string, options?: RequestOptions): Promise<BulkJob>;
 }
 
-export function createBulk(config: ResolvedConfig): Bulk {
-  return {
-    async submit(projectKey, endpoint, items, opts) {
-      // ONE key per logical submission, reused across retries (BULK-01).
-      const idempotencyKey = opts?.idempotencyKey ?? crypto.randomUUID();
-      const body = await requestBare<Record<string, unknown>>(config, {
-        projectKey,
-        endpoint,
-        pathRest: "bulk",
-        method: "POST",
-        params: { items },
-        idempotencyKey,
-        signal: opts?.signal,
-        timeoutMs: opts?.timeoutMs,
-        headers: opts?.headers,
-      });
-      return new BulkJob(config, body ?? {});
-    },
-    status(jobId, opts) {
-      return statusOf(config, jobId, {
-        signal: opts?.signal,
-        timeoutMs: opts?.timeoutMs,
-      });
-    },
-  };
+export function createBulk(config: Config): Bulk {
+	const get = async (jobId: string, options: RequestOptions = {}): Promise<BulkJob> => {
+		const { body } = await sendJson(config, {
+			method: "GET",
+			path: `/v1/bulk/${encodeURIComponent(jobId)}`,
+			signal: options.signal,
+			timeout: options.timeout,
+			headers: options.headers,
+		});
+		return toJob(body);
+	};
+
+	const wait = async (jobId: string, options: BulkWaitOptions = {}): Promise<BulkJob> => {
+		const { signal, timeout, onProgress } = options;
+		const deadline = timeout === undefined ? undefined : Date.now() + timeout;
+		let delay = options.pollInterval ?? 1_000;
+		for (;;) {
+			const left = deadline === undefined ? undefined : deadline - Date.now();
+			const job = await get(jobId, { signal, timeout: left === undefined ? undefined : Math.max(1, left) });
+			onProgress?.(job);
+			if (TERMINAL.has(job.status)) return job;
+			if (deadline !== undefined && Date.now() + delay > deadline) {
+				throw new ZpiTimeoutError({
+					code: "timeout",
+					message: `Bulk job ${jobId} is still ${job.status} after ${timeout}ms. It keeps running on the server; check it later with zpi.bulk.get("${jobId}").`,
+				});
+			}
+			await sleep(delay, signal);
+			delay = Math.min(MAX_POLL_MS, Math.round(delay * 1.5));
+		}
+	};
+
+	const submit = async (id: string, items: BulkInput[], options: BulkSubmitOptions = {}): Promise<BulkSubmission> => {
+		if (!Array.isArray(items) || items.length === 0) {
+			throw new TypeError("zpi-sdk: bulk needs a non-empty array of params objects or URL strings");
+		}
+		const { body } = await sendJson(config, {
+			method: "POST",
+			path: `${pathOf(parseId(id))}/bulk`,
+			// Each item is validated like a single call, so it is encoded like one.
+			body: { items: items.map((it) => (typeof it === "string" ? it : encodeParams(it as Params))) },
+			// One key per logical submission, reused by every retry of it.
+			headers: { ...options.headers, "idempotency-key": options.idempotencyKey ?? crypto.randomUUID() },
+			signal: options.signal,
+			timeout: options.timeout,
+		});
+		const b = obj(body);
+		const quota = obj(b.quota);
+		const jobId = String(b.jobId ?? "");
+		return {
+			id: jobId,
+			status: (str(b.status) ?? "QUEUED") as BulkJobStatus,
+			total: num(b.total) ?? items.length,
+			quota: b.quota
+				? { unit: str(quota.unit) ?? "request", perItem: num(quota.perItem) ?? 0, estimate: num(quota.estimate) ?? 0 }
+				: undefined,
+			wait: (o) => wait(jobId, o),
+			get: (o) => get(jobId, o),
+		};
+	};
+
+	return {
+		async run(id, items, options = {}) {
+			const job = await submit(id, items, {
+				idempotencyKey: options.idempotencyKey,
+				headers: options.headers,
+				signal: options.signal,
+			});
+			return job.wait(options);
+		},
+		submit,
+		get,
+	};
 }

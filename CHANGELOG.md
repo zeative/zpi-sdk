@@ -1,5 +1,25 @@
 # zpi-sdk
 
+## 1.0.0
+
+### Major Changes
+
+- zpi-sdk 1.0: one id per endpoint, zero config, errors that match the API. A clean break from 0.x; see MIGRATION.md.
+
+  - **`new Zpi()`** replaces `new ZpiClient({ apiKey })` and reads `ZPI_API_KEY` / `ZPI_BASE_URL` / `ZPI_DEBUG` from the environment. The default origin is now `https://api.zapi.ink`, and the default timeout is 180s, above the longest server-side run (30s used to cut calls off while the server kept running and billing them).
+  - **`zpi.run("category:scraper/endpoint", params, { ttl, timeout, signal })`**: one id, the same string as the URL. The HTTP-method machinery (`method`, `useMethods`, `ZPI_METHODS`, the 405 probe) is gone: calls are POST with a JSON body, top-level numbers and booleans sent as the strings the API's schemas expect.
+  - **`.withMeta()`** on any `run()` returns `{ data, meta }`: cache status, Zap cost and balance, rate-limit windows, and a `requestId` that matches your dashboard logs.
+  - **Errors rebuilt against the current API envelope.** 0.x read an older shape, so `requiredPlan`/`upgradeUrl` were always empty, `ZpiExecError` never fired and bulk errors were misclassified. Now: `ZpiAuthError`, `ZpiPlanError`, `ZpiRateLimitError`, `ZpiValidationError`, `ZpiNotFoundError`, `ZpiScraperError`, `ZpiServiceError`, `ZpiConnectionError`, `ZpiTimeoutError`, each with `code`, `retryable`, `retryAfter` and `requestId`.
+  - **Retries** no longer sleep through long server waits (a 60s rate limit used to stall a call ~2 minutes) and never retry `quota_exceeded`.
+  - **`zpi.stream()`** yields one chunk shape (`{ data, event?, id?, json() }`) for SSE, NDJSON and text, asks for `stream: true` itself, and `.text()` collects it.
+  - **`zpi.bulk.run()`** submits and waits in one call; items are params objects or URL strings; jobs expose `id` and Zap estimates.
+  - **File uploads**: a `File`/`Blob` param sends the call as multipart.
+  - **`zpi.account()` / `zpi.usage()`**: plan, key label and quota left, even when the quota is spent.
+  - **`zpi.catalog.all()`** auto-paginates; catalog methods take endpoint ids.
+  - **`zpi-sdk/webhooks`**: `verifyWebhook(request | { body, signature }, { secret })` with event data typed per event; `ZpiWebhookError`.
+  - **`zpi-sdk/mcp`** runs over the core transport (timeouts, User-Agent, real client version).
+  - **CLI**: `npx zpi run | search | schema | types`. `zpi types` scans your code by default and generates an `Endpoints` interface keyed by id, so ids autocomplete and params are checked.
+
 ## 0.6.0
 
 ### Minor Changes

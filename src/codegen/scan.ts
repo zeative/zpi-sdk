@@ -1,17 +1,17 @@
 /// <reference types="node" />
-// Source scanning for `zpi codegen --scan`. Node-only, like the rest of ./codegen.
+// Find the endpoint ids a codebase calls. Node-only, like the rest of ./codegen.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { parseId } from "../core/id";
 
-const SOURCE_FILE = /\.(?:[cm]?[jt]sx?)$/;
-const SKIP_DIR = /^(?:node_modules|dist|build|out|coverage|\.git|\.next|\.turbo)$/;
+const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/;
+const SKIP_DIR = /^(?:node_modules|dist|build|out|coverage|\.git|\.next|\.nuxt|\.svelte-kit|\.turbo|\.vercel|\.output)$/;
 
-// `client.run("category:scraper", "endpoint", …)` / `.stream(…)`, single or double quoted.
-// Only literal arguments are matched — a variable endpoint cannot be resolved statically.
-const CALL =
-	/\.(?:run|stream)\s*<[^>]*>\s*\(\s*(['"`])([^'"`]+)\1\s*,\s*(['"`])([^'"`]+)\3|\.(?:run|stream)\s*\(\s*(['"`])([^'"`]+)\5\s*,\s*(['"`])([^'"`]+)\7/g;
+// `.run("social:instagram/profile"`, also `.stream(`, `.bulk.run(`, `.submit(`, `.schema(`,
+// with an optional generic. Only literal ids can be resolved statically.
+const CALL = /\.(?:run|stream|submit|schema)\s*(?:<[^>()]*>)?\s*\(\s*(['"`])([\w.-]+:[\w.-]+\/[^'"`\s]+)\1/g;
 
-/** Which endpoints of which scrapers a codebase actually calls. */
+/** Endpoint ids found, grouped by source: "social:instagram" → {"profile", …}. */
 export type ScanHits = Map<string, Set<string>>;
 
 function walk(dir: string, out: string[]): void {
@@ -35,43 +35,33 @@ function walk(dir: string, out: string[]): void {
 	}
 }
 
-/** `resolve/:url` and `resolve` are the same endpoint; the catalog knows it as the bare slug. */
-function baseSlug(endpoint: string): string {
-	const cut = endpoint.indexOf("/");
-	return cut === -1 ? endpoint : endpoint.slice(0, cut);
-}
-
-export function scanSource(dir: string): ScanHits {
-	const files: string[] = [];
-	walk(dir, files);
-
-	const hits: ScanHits = new Map();
-	for (const file of files) {
-		let text: string;
+export function scanText(text: string, hits: ScanHits = new Map()): ScanHits {
+	CALL.lastIndex = 0;
+	for (let m = CALL.exec(text); m !== null; m = CALL.exec(text)) {
+		const raw = m[2];
+		if (!raw || raw.includes("${")) continue;
 		try {
-			text = readFileSync(file, "utf8");
+			const { source, endpoint } = parseId(raw);
+			const set = hits.get(source) ?? new Set<string>();
+			set.add(endpoint);
+			hits.set(source, set);
 		} catch {
-			continue;
-		}
-		CALL.lastIndex = 0;
-		let match: RegExpExecArray | null;
-		while ((match = CALL.exec(text)) !== null) {
-			const projectKey = match[2] ?? match[6];
-			const endpoint = match[4] ?? match[8];
-			if (!projectKey || !endpoint) continue;
-			const endpoints = hits.get(projectKey) ?? new Set<string>();
-			endpoints.add(baseSlug(endpoint));
-			hits.set(projectKey, endpoints);
+			// not an id after all
 		}
 	}
 	return hits;
 }
 
-/** A scanned key may be `category:scraper` or the legacy bare `scraper`. */
-export function hitEndpoints(
-	hits: ScanHits,
-	category: string,
-	slug: string
-): Set<string> | undefined {
-	return hits.get(`${category}:${slug}`) ?? hits.get(slug);
+export function scanSource(dir: string): ScanHits {
+	const files: string[] = [];
+	walk(dir, files);
+	const hits: ScanHits = new Map();
+	for (const file of files) {
+		try {
+			scanText(readFileSync(file, "utf8"), hits);
+		} catch {
+			// unreadable file: skip
+		}
+	}
+	return hits;
 }

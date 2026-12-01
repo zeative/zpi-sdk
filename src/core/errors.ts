@@ -1,356 +1,290 @@
-// Typed error hierarchy for the heterogeneous /v1 BE envelopes. Web-standard only
-// (no node built-ins — the dist-scan gate enforces this). Every error keeps `.raw`
-// (full parsed body) + `.status` so consumers never lose a backend field.
+// Every failure the SDK raises is a ZpiError. Subclasses are grouped by what the
+// caller should DO about it; `code` says exactly what happened. Web-standard only.
+import { num, obj, str } from "./util";
 
-type HeaderBag = Headers | Record<string, string> | undefined;
+/**
+ * Stable machine-readable reason. The named ones are what the API sends today;
+ * the `string` tail keeps a newer server code from being a type error.
+ */
+export type ZpiErrorCode =
+	| "missing_api_key"
+	| "unauthorized"
+	| "forbidden"
+	| "plan_upgrade_required"
+	| "bulk_not_enabled"
+	| "rate_limited"
+	| "quota_exceeded"
+	| "error_budget_exhausted"
+	| "invalid_params"
+	| "invalid_ttl"
+	| "bulk_cap_exceeded"
+	| "idempotency_key_reuse"
+	| "not_found"
+	| "scraper_error"
+	| "client_error"
+	| "disabled"
+	| "unavailable"
+	| "module_not_registered"
+	| "method_not_allowed"
+	| "server_error"
+	| "network_error"
+	| "timeout"
+	| "aborted"
+	| (string & {});
 
-// Read a header defensively — supports a `Headers` instance or a plain object.
-function getHeader(headers: HeaderBag, name: string): string | undefined {
-  if (!headers) return undefined;
-  if (typeof (headers as Headers).get === "function") {
-    return (headers as Headers).get(name) ?? undefined;
-  }
-  const map = headers as Record<string, string>;
-  const lower = name.toLowerCase();
-  for (const k of Object.keys(map)) {
-    if (k.toLowerCase() === lower) return map[k];
-  }
-  return undefined;
+export interface ZpiErrorInit {
+	code: ZpiErrorCode;
+	message: string;
+	status?: number;
+	raw?: unknown;
+	requestId?: string;
+	retryable?: boolean;
+	retryAfter?: number;
+	cause?: unknown;
 }
 
-function isObj(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null;
-}
-
-function msgOf(body: unknown, fallback: string): string {
-  if (isObj(body) && typeof body.message === "string") return body.message;
-  return fallback;
-}
-
+/** Base class of every error the SDK throws. */
 export class ZpiError extends Error {
-  status: number;
-  // string for /v1 envelope codes; number for JSON-RPC codes (ZpiMcpError).
-  code?: string | number;
-  raw: unknown;
-  requestId?: string;
+	override name = "ZpiError";
+	/** Stable reason, e.g. `"rate_limited"`, `"quota_exceeded"`, `"not_found"`. */
+	readonly code: ZpiErrorCode;
+	/** HTTP status, or `0` when no response arrived (network, timeout, abort). */
+	readonly status: number;
+	/** `true` when trying the same call again later can succeed. */
+	readonly retryable: boolean;
+	/** Seconds the server asked you to wait before retrying, when it said. */
+	readonly retryAfter?: number;
+	/** Matches the request in your dashboard logs. Quote it when reporting a problem. */
+	readonly requestId?: string;
+	/** The parsed response body, untouched. */
+	readonly raw: unknown;
 
-  constructor(message: string, status: number, raw: unknown, requestId?: string) {
-    super(message);
-    this.name = "ZpiError";
-    this.status = status;
-    this.raw = raw;
-    this.requestId = requestId;
-    Object.setPrototypeOf(this, ZpiError.prototype);
-  }
+	constructor(init: ZpiErrorInit) {
+		super(init.message, init.cause === undefined ? undefined : { cause: init.cause });
+		this.code = init.code;
+		this.status = init.status ?? 0;
+		this.retryable = init.retryable ?? false;
+		this.retryAfter = init.retryAfter;
+		this.requestId = init.requestId;
+		this.raw = init.raw;
+	}
 }
 
-export class ZpiInvalidParamsError extends ZpiError {
-  errors: Array<{ path?: string; message?: string }>;
-  constructor(body: unknown, status: number, requestId?: string) {
-    super(msgOf(body, "Invalid params"), status, body, requestId);
-    this.name = "ZpiInvalidParamsError";
-    this.errors = isObj(body) && Array.isArray(body.errors) ? body.errors : [];
-    Object.setPrototypeOf(this, ZpiInvalidParamsError.prototype);
-  }
-}
-
-export class ZpiExecError extends ZpiError {
-  error: string;
-  errors: unknown;
-  context?: unknown;
-  project?: string;
-  constructor(body: unknown, status: number, requestId?: string) {
-    const b = isObj(body) ? body : {};
-    super(typeof b.error === "string" ? b.error : "Execution error", status, body, requestId);
-    this.name = "ZpiExecError";
-    this.error = typeof b.error === "string" ? b.error : "Execution error";
-    this.errors = b.errors;
-    this.context = b.context;
-    this.project = typeof b.project === "string" ? b.project : undefined;
-    Object.setPrototypeOf(this, ZpiExecError.prototype);
-  }
-}
-
+/** 401, or a 403 that is about the key itself: missing, invalid, disabled, IP not allowed. */
 export class ZpiAuthError extends ZpiError {
-  constructor(body: unknown, status: number, requestId?: string) {
-    super(msgOf(body, "Unauthorized"), status, body, requestId);
-    this.name = "ZpiAuthError";
-    Object.setPrototypeOf(this, ZpiAuthError.prototype);
-  }
+	override name = "ZpiAuthError";
 }
 
-export class ZpiPlanGateError extends ZpiError {
-  requiredPlan?: string;
-  upgradeUrl?: string;
-  constructor(body: unknown, status: number, requestId?: string) {
-    const b = isObj(body) ? body : {};
-    const inner = isObj(b.error) ? b.error : {};
-    super(
-      typeof inner.message === "string" ? inner.message : "Plan upgrade required",
-      status,
-      body,
-      requestId
-    );
-    this.name = "ZpiPlanGateError";
-    this.code = typeof inner.code === "string" ? inner.code : undefined;
-    this.requiredPlan = typeof b.required_plan === "string" ? b.required_plan : undefined;
-    this.upgradeUrl = typeof b.upgrade_url === "string" ? b.upgrade_url : undefined;
-    Object.setPrototypeOf(this, ZpiPlanGateError.prototype);
-  }
+/** Your plan does not include this: upgrade to use it. */
+export class ZpiPlanError extends ZpiError {
+	override name = "ZpiPlanError";
+	/** The lowest plan that unlocks the call, e.g. `"pro"`. */
+	readonly requiredPlan?: string;
+	/** Where to upgrade. */
+	readonly upgradeUrl?: string;
+	constructor(init: ZpiErrorInit, extra: { requiredPlan?: string; upgradeUrl?: string } = {}) {
+		super(init);
+		this.requiredPlan = extra.requiredPlan;
+		this.upgradeUrl = extra.upgradeUrl;
+	}
 }
 
-export class ZpiNotFoundError extends ZpiError {
-  constructor(body: unknown, status: number, requestId?: string) {
-    super(msgOf(body, "Not found"), status, body, requestId);
-    this.name = "ZpiNotFoundError";
-    Object.setPrototypeOf(this, ZpiNotFoundError.prototype);
-  }
-}
-
-export class ZpiMethodNotAllowedError extends ZpiError {
-  /** The verb the BE says this endpoint wants — from `content.expected`, else the
-   *  RFC 9110 `Allow` header. Actionable without parsing `.message`. */
-  expected?: string;
-  constructor(
-    body: unknown,
-    status: number,
-    headers?: HeaderBag,
-    requestId?: string
-  ) {
-    super(msgOf(body, "Method not allowed"), status, body, requestId);
-    this.name = "ZpiMethodNotAllowedError";
-    this.expected = expectedMethodFrom(body, headers);
-    Object.setPrototypeOf(this, ZpiMethodNotAllowedError.prototype);
-  }
-}
-
-/** Read the verb a 405 asks for: `content.expected` first (our envelope), then
- *  `Allow` (every RFC-compliant server, incl. proxies that answer before us). */
-export function expectedMethodFrom(
-  body: unknown,
-  headers?: HeaderBag
-): string | undefined {
-  const b = isObj(body) ? body : {};
-  const content = isObj(b.content) ? b.content : {};
-  if (typeof content.expected === "string" && content.expected) {
-    return content.expected.toUpperCase();
-  }
-  // Allow is a comma-separated list; the first entry is the one to try.
-  const allow = getHeader(headers, "allow");
-  const first = allow?.split(",")[0]?.trim();
-  return first ? first.toUpperCase() : undefined;
-}
-
+/**
+ * 429. `code` tells the two apart:
+ * - `rate_limited`: too many calls this minute. Wait `retryAfter` seconds.
+ * - `quota_exceeded` / `error_budget_exhausted`: the month is spent. Top up or wait for the reset.
+ */
 export class ZpiRateLimitError extends ZpiError {
-  limit?: number;
-  used?: number;
-  window?: "minute" | "month" | string;
-  retryAfterSec?: number;
-  retryAfter?: number;
-  requested?: number;
-  constructor(body: unknown, status: number, headers: HeaderBag, requestId?: string) {
-    super(msgOf(body, "Rate limit exceeded"), status, body, requestId);
-    this.name = "ZpiRateLimitError";
-    const b = isObj(body) ? body : {};
-    const inner = isObj(b.error) ? b.error : {};
-    // Two 429 shapes share this subclass: the rate-limit envelope nests fields in
-    // content.{limit,used,window}; the bulk quota envelope puts them top-level
-    // alongside error.code === "quota_exceeded".
-    if (inner.code === "quota_exceeded") {
-      this.code = typeof inner.code === "string" ? inner.code : undefined;
-      this.limit = typeof b.limit === "number" ? b.limit : undefined;
-      this.used = typeof b.used === "number" ? b.used : undefined;
-      this.requested = typeof b.requested === "number" ? b.requested : undefined;
-    } else {
-      const content = isObj(b.content) ? b.content : {};
-      this.limit = typeof content.limit === "number" ? content.limit : undefined;
-      this.used = typeof content.used === "number" ? content.used : undefined;
-      this.window = typeof content.window === "string" ? content.window : undefined;
-      this.retryAfterSec =
-        typeof content.retryAfterSec === "number" ? content.retryAfterSec : undefined;
-    }
-    const ra = getHeader(headers, "retry-after");
-    const parsed = ra !== undefined ? Number(ra) : NaN;
-    this.retryAfter = Number.isFinite(parsed) ? parsed : this.retryAfterSec;
-    Object.setPrototypeOf(this, ZpiRateLimitError.prototype);
-  }
+	override name = "ZpiRateLimitError";
+	readonly limit?: number;
+	readonly used?: number;
+	/** `"minute"` or `"month"`. */
+	readonly window?: string;
+	/** What `limit`/`used` count: `"zap"` or `"request"`. */
+	readonly unit?: string;
+	/** The Zap price of the refused call, when Zap is on. */
+	readonly zapCost?: number;
+	/** Items a refused bulk submission asked for. */
+	readonly requested?: number;
+	constructor(
+		init: ZpiErrorInit,
+		extra: { limit?: number; used?: number; window?: string; unit?: string; zapCost?: number; requested?: number } = {},
+	) {
+		super(init);
+		this.limit = extra.limit;
+		this.used = extra.used;
+		this.window = extra.window;
+		this.unit = extra.unit;
+		this.zapCost = extra.zapCost;
+		this.requested = extra.requested;
+	}
 }
 
-// Bulk-specific subclasses (BULK-03). Each reads the discriminator + message from
-// the nested error:{code,message} envelope, keeps the full body as `.raw`.
-export class ZpiBulkNotEnabledError extends ZpiError {
-  constructor(body: unknown, status: number, requestId?: string) {
-    const inner = isObj(body) && isObj(body.error) ? body.error : {};
-    super(
-      typeof inner.message === "string" ? inner.message : "Bulk submit not enabled",
-      status,
-      body,
-      requestId
-    );
-    this.name = "ZpiBulkNotEnabledError";
-    this.code = typeof inner.code === "string" ? inner.code : undefined;
-    Object.setPrototypeOf(this, ZpiBulkNotEnabledError.prototype);
-  }
+export interface ValidationIssue {
+	path?: string;
+	message?: string;
 }
 
-export class ZpiBulkCapError extends ZpiError {
-  cap?: number;
-  submitted?: number;
-  constructor(body: unknown, status: number, requestId?: string) {
-    const b = isObj(body) ? body : {};
-    const inner = isObj(b.error) ? b.error : {};
-    super(
-      typeof inner.message === "string" ? inner.message : "Bulk cap exceeded",
-      status,
-      body,
-      requestId
-    );
-    this.name = "ZpiBulkCapError";
-    this.code = typeof inner.code === "string" ? inner.code : undefined;
-    this.cap = typeof b.cap === "number" ? b.cap : undefined;
-    this.submitted = typeof b.submitted === "number" ? b.submitted : undefined;
-    Object.setPrototypeOf(this, ZpiBulkCapError.prototype);
-  }
+/** The input was rejected: fix the params (or the bulk batch) and call again. */
+export class ZpiValidationError extends ZpiError {
+	override name = "ZpiValidationError";
+	/** Per-field problems, e.g. `[{ path: "username", message: "Required" }]`. */
+	readonly issues: ValidationIssue[];
+	/** Max items per bulk batch on your plan (`bulk_cap_exceeded`). */
+	readonly cap?: number;
+	/** Items you sent (`bulk_cap_exceeded`). */
+	readonly submitted?: number;
+	constructor(init: ZpiErrorInit, extra: { issues?: ValidationIssue[]; cap?: number; submitted?: number } = {}) {
+		super(init);
+		this.issues = extra.issues ?? [];
+		this.cap = extra.cap;
+		this.submitted = extra.submitted;
+	}
 }
 
-export class ZpiIdempotencyError extends ZpiError {
-  constructor(body: unknown, status: number, requestId?: string) {
-    const inner = isObj(body) && isObj(body.error) ? body.error : {};
-    super(
-      typeof inner.message === "string" ? inner.message : "Idempotency key reuse",
-      status,
-      body,
-      requestId
-    );
-    this.name = "ZpiIdempotencyError";
-    this.code = typeof inner.code === "string" ? inner.code : undefined;
-    Object.setPrototypeOf(this, ZpiIdempotencyError.prototype);
-  }
+/** No such scraper, endpoint, or bulk job. Browse ids with `zpi.catalog`. */
+export class ZpiNotFoundError extends ZpiError {
+	override name = "ZpiNotFoundError";
 }
 
-export class ZpiServerError extends ZpiError {
-  constructor(body: unknown, status: number, requestId?: string) {
-    super(msgOf(body, "Server error"), status, body, requestId);
-    this.name = "ZpiServerError";
-    Object.setPrototypeOf(this, ZpiServerError.prototype);
-  }
+/** The scraper ran but its upstream source failed. Often transient. */
+export class ZpiScraperError extends ZpiError {
+	override name = "ZpiScraperError";
+	/** `"category:scraper:endpoint"` that failed. */
+	readonly project?: string;
+	/** Extra detail the scraper reported. */
+	readonly context?: unknown;
+	constructor(init: ZpiErrorInit, extra: { project?: string; context?: unknown } = {}) {
+		super(init);
+		this.project = extra.project;
+		this.context = extra.context;
+	}
 }
 
-export class ZpiDisabledError extends ZpiError {
-  constructor(body: unknown, status: number, requestId?: string) {
-    super(msgOf(body, "Service disabled"), status, body, requestId);
-    this.name = "ZpiDisabledError";
-    Object.setPrototypeOf(this, ZpiDisabledError.prototype);
-  }
+/** Something on Zapi's side: disabled endpoint, outage, unexpected 5xx. */
+export class ZpiServiceError extends ZpiError {
+	override name = "ZpiServiceError";
 }
 
-// Transport-level errors (no HTTP body) — thrown by the http seam in plan 03.
-// Declared here to keep the whole hierarchy in one file.
-export class ZpiNetworkError extends ZpiError {
-  constructor(message: string, cause?: unknown) {
-    super(message, 0, undefined);
-    this.name = "ZpiNetworkError";
-    this.cause = cause;
-    Object.setPrototypeOf(this, ZpiNetworkError.prototype);
-  }
+/** No response: the network failed (`network_error`) or you aborted (`aborted`). */
+export class ZpiConnectionError extends ZpiError {
+	override name = "ZpiConnectionError";
 }
 
-export class ZpiTimeoutError extends ZpiError {
-  constructor(message: string, cause?: unknown) {
-    super(message, 0, undefined);
-    this.name = "ZpiTimeoutError";
-    this.cause = cause;
-    Object.setPrototypeOf(this, ZpiTimeoutError.prototype);
-  }
+/** The request outlived its `timeout`. Not retried: the call may still be running and billed. */
+export class ZpiTimeoutError extends ZpiConnectionError {
+	override name = "ZpiTimeoutError";
 }
 
-export class ZpiAbortError extends ZpiError {
-  constructor(message: string, cause?: unknown) {
-    super(message, 0, undefined);
-    this.name = "ZpiAbortError";
-    this.cause = cause;
-    Object.setPrototypeOf(this, ZpiAbortError.prototype);
-  }
+const RETRYABLE_STATUS = new Set([502, 503, 504]);
+
+type HeaderSource = Headers | Record<string, string> | undefined;
+
+function header(headers: HeaderSource, name: string): string | undefined {
+	if (!headers) return undefined;
+	if (typeof (headers as Headers).get === "function") return (headers as Headers).get(name) ?? undefined;
+	const lower = name.toLowerCase();
+	for (const [k, v] of Object.entries(headers as Record<string, string>)) {
+		if (k.toLowerCase() === lower) return v;
+	}
+	return undefined;
 }
 
-// Incoming-webhook verification failure (bad signature / malformed payload).
-// status 0 — this is a local check, no HTTP response involved.
-export class ZpiWebhookVerifyError extends ZpiError {
-  constructor(message: string) {
-    super(message, 0, undefined);
-    this.name = "ZpiWebhookVerifyError";
-    Object.setPrototypeOf(this, ZpiWebhookVerifyError.prototype);
-  }
+function defaultCode(status: number): ZpiErrorCode {
+	if (status === 400 || status === 422) return "invalid_params";
+	if (status === 401) return "unauthorized";
+	if (status === 403) return "forbidden";
+	if (status === 404) return "not_found";
+	if (status === 405) return "method_not_allowed";
+	if (status === 429) return "rate_limited";
+	if (status === 503) return "unavailable";
+	return "server_error";
 }
 
-// JSON-RPC-level error from the /mcp transport (HTTP was 2xx, but the JSON-RPC
-// envelope carried an `error`). status=0 (no HTTP failure). Stores only
-// message/code/data/raw — never the apiKey or request headers (T-07-01).
-export class ZpiMcpError extends ZpiError {
-  data?: unknown;
-  constructor(
-    message: string,
-    opts: { code?: number | string; data?: unknown; raw: unknown; requestId?: string }
-  ) {
-    super(message, 0, opts.raw, opts.requestId);
-    this.name = "ZpiMcpError";
-    this.code = opts.code;
-    this.data = opts.data;
-    Object.setPrototypeOf(this, ZpiMcpError.prototype);
-  }
+function issuesOf(errors: unknown): ValidationIssue[] {
+	if (!Array.isArray(errors)) return [];
+	return errors.map((e) =>
+		typeof e === "string" ? { message: e } : { path: str(obj(e).path), message: str(obj(e).message) },
+	);
 }
 
-// Map a non-2xx response to its typed subclass. Branches on HTTP status;
-// disambiguates the two 400 shapes; for any unrecognized shape at a known
-// status, falls back to the nearest subclass but ALWAYS keeps `.raw` + `.status`.
-export function fromResponse(
-  status: number,
-  body: unknown,
-  headers?: HeaderBag
-): ZpiError {
-  const reqId = getHeader(headers, "x-request-id");
-  const b = isObj(body) ? body : {};
-  // The bulk variants nest a discriminator at error.code, distinct from the
-  // plan_gate/invalid_params shapes at the same status.
-  const inner = isObj(b.error) ? b.error : {};
-  const errCode = typeof inner.code === "string" ? inner.code : undefined;
+/**
+ * Turn a non-2xx response into the right ZpiError. Reads the current envelope
+ * `{ content: { code, ... }, message, errors }`, and still understands the older
+ * `{ error: { code, message }, ...fields }` shape so a stale proxy cannot crash it.
+ */
+export function toZpiError(status: number, body: unknown, headers?: HeaderSource): ZpiError {
+	const b = obj(body);
+	const content = obj(b.content);
+	const legacy = obj(b.error);
+	const code: ZpiErrorCode = str(content.code) ?? str(legacy.code) ?? defaultCode(status);
+	const message =
+		str(b.message) ??
+		str(legacy.message) ??
+		str(b.error) ??
+		(typeof body === "string" && body.length < 300 ? body.trim() : undefined) ??
+		`Request failed with status ${status}`;
+	const retryAfter = num(header(headers, "retry-after")) ?? num(content.retryAfterSec);
+	const field = (name: string) => content[name] ?? b[name];
 
-  switch (status) {
-    case 400: {
-      if (errCode === "bulk_cap_exceeded") return new ZpiBulkCapError(body, status, reqId);
-      // exec error carries project+error+timestamp; invalid_params carries
-      // message==="Invalid params" or an errors[] of {path,...}.
-      const isExec =
-        typeof b.project === "string" &&
-        typeof b.error !== "undefined" &&
-        typeof b.timestamp !== "undefined";
-      if (isExec) return new ZpiExecError(body, status, reqId);
-      return new ZpiInvalidParamsError(body, status, reqId);
-    }
-    case 401:
-      return new ZpiAuthError(body, status, reqId);
-    case 403:
-      if (errCode === "bulk_not_enabled")
-        return new ZpiBulkNotEnabledError(body, status, reqId);
-      return new ZpiPlanGateError(body, status, reqId);
-    case 404:
-      return new ZpiNotFoundError(body, status, reqId);
-    case 405:
-      return new ZpiMethodNotAllowedError(body, status, headers, reqId);
-    case 422:
-      return new ZpiIdempotencyError(body, status, reqId);
-    case 429:
-      return new ZpiRateLimitError(body, status, headers, reqId);
-    case 500:
-      return new ZpiServerError(body, status, reqId);
-    case 503:
-      return new ZpiDisabledError(body, status, reqId);
-    default:
-      return new ZpiError(
-        msgOf(body, `Zapi request failed with status ${status}`),
-        status,
-        body,
-        reqId
-      );
-  }
+	const init: ZpiErrorInit = {
+		code,
+		message,
+		status,
+		raw: body,
+		requestId: header(headers, "x-request-id"),
+		retryAfter,
+		retryable: code === "rate_limited" || (RETRYABLE_STATUS.has(status) && code !== "disabled"),
+	};
+
+	switch (code) {
+		case "plan_upgrade_required":
+		case "bulk_not_enabled":
+			return new ZpiPlanError(init, {
+				requiredPlan: str(field("required_plan")),
+				upgradeUrl: str(field("upgrade_url")),
+			});
+		case "rate_limited":
+		case "quota_exceeded":
+		case "error_budget_exhausted":
+		case "markets_token_rate_limited":
+			return new ZpiRateLimitError(init, {
+				limit: num(field("limit")),
+				used: num(field("used")),
+				window: str(field("window")),
+				unit: str(field("unit")),
+				zapCost: num(field("zapCost")),
+				requested: num(field("requested")),
+			});
+		case "invalid_params":
+		case "invalid_ttl":
+		case "bulk_cap_exceeded":
+		case "idempotency_key_reuse":
+			return new ZpiValidationError(init, {
+				issues: issuesOf(b.errors),
+				cap: num(field("cap")),
+				submitted: num(field("submitted")),
+			});
+		case "not_found":
+			return new ZpiNotFoundError(init);
+		case "scraper_error":
+		case "client_error":
+			return new ZpiScraperError(init, { project: str(field("project")), context: content.context });
+		case "unauthorized":
+		case "forbidden":
+		case "missing_api_key":
+			return new ZpiAuthError(init);
+		case "method_not_allowed":
+		case "module_not_registered":
+		case "disabled":
+		case "unavailable":
+		case "server_error":
+			return new ZpiServiceError(init);
+	}
+	if (status === 401 || status === 403) return new ZpiAuthError(init);
+	if (status === 404) return new ZpiNotFoundError(init);
+	if (status === 429) return new ZpiRateLimitError(init);
+	if (status === 400 || status === 422) return new ZpiValidationError(init, { issues: issuesOf(b.errors) });
+	if (status >= 500) return new ZpiServiceError(init);
+	return new ZpiError(init);
 }

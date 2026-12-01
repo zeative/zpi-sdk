@@ -36,9 +36,9 @@ try {
 	globalThis.process = trap("process");
 	globalThis.Buffer = trap("Buffer");
 
-	const { ZpiClient } = await import("../dist/index.mjs");
-	const client = new ZpiClient({ apiKey: "dummy", fetch: fakeFetch });
-	const out = await client.run("demo:x", "ping", {}, { method: "GET" });
+	const { Zpi } = await import("../dist/index.mjs");
+	const client = new Zpi({ apiKey: "dummy", fetch: fakeFetch });
+	const out = await client.run("demo:x/ping");
 	if (!out || out.ok !== true || Object.keys(out).length !== 1) {
 		console.error(`${RT} smoke FAIL: expected { ok: true }, got ${JSON.stringify(out)}`);
 		failed = true;

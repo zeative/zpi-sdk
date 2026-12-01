@@ -1,48 +1,55 @@
-// Universal core entry. run() + client land in Phase 2; typed errors arrive in plan 02.
-export const VERSION = "0.6.0" as const;
-
-export { ZpiClient } from "./client";
-export type { ZpiClientOptions } from "./core/config";
+// zpi-sdk: the TypeScript client for Zapi. Zero dependencies, any runtime.
+export { Zpi } from "./client";
+export { VERSION } from "./version";
+export type { ZpiOptions } from "./core/config";
 export {
-  ZpiAbortError,
-  ZpiAuthError,
-  ZpiBulkCapError,
-  ZpiBulkNotEnabledError,
-  ZpiDisabledError,
-  ZpiError,
-  ZpiExecError,
-  ZpiIdempotencyError,
-  ZpiInvalidParamsError,
-  ZpiMethodNotAllowedError,
-  ZpiNetworkError,
-  ZpiNotFoundError,
-  ZpiPlanGateError,
-  ZpiRateLimitError,
-  ZpiServerError,
-  ZpiTimeoutError,
+	ZpiAuthError,
+	ZpiConnectionError,
+	ZpiError,
+	ZpiNotFoundError,
+	ZpiPlanError,
+	ZpiRateLimitError,
+	ZpiScraperError,
+	ZpiServiceError,
+	ZpiTimeoutError,
+	ZpiValidationError,
 } from "./core/errors";
-export type { RunOpts, ScraperMap, ScraperParams, ScraperResult } from "./resources/exec";
-export type { StreamEvent, StreamOpts } from "./resources/stream";
-export type { SseEvent } from "./core/sse";
+export type { ValidationIssue, ZpiErrorCode } from "./core/errors";
+export type { CacheStatus, RateWindow, ResponseMeta } from "./core/meta";
+export type { ZpiPromise } from "./core/promise";
 export type {
-  Catalog,
-  CatalogList,
-  CatalogListItem,
-  CatalogListOpts,
-  Category,
-  EndpointSchema,
-  ScraperDetail,
-  ScraperEndpoint,
-  SchemaField,
-} from "./resources/catalog";
-export { BulkJob } from "./resources/bulk";
+	ArgsOf,
+	EndpointId,
+	Endpoints,
+	Params,
+	ParamsOf,
+	RequestOptions,
+	ResultOf,
+	RunOptions,
+} from "./types";
+export type { StreamChunk, ZpiStream } from "./resources/stream";
 export type {
-  Bulk,
-  BulkItem,
-  BulkItemResult,
-  BulkItemStatus,
-  BulkJobData,
-  BulkJobStatus,
-  BulkSubmitOpts,
-  BulkWaitOpts,
+	Bulk,
+	BulkInput,
+	BulkItem,
+	BulkItemStatus,
+	BulkJob,
+	BulkJobStatus,
+	BulkRunOptions,
+	BulkSubmission,
+	BulkSubmitOptions,
+	BulkWaitOptions,
 } from "./resources/bulk";
+export type {
+	Catalog,
+	CatalogItem,
+	CatalogListOptions,
+	CatalogPage,
+	Category,
+	EndpointSchema,
+	SchemaField,
+	ScraperDetail,
+	ScraperEndpoint,
+	ScraperStats,
+} from "./resources/catalog";
+export type { Account, Usage } from "./resources/account";

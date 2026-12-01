@@ -1,4 +1,4 @@
-import { ZpiClient } from "../dist/index.mjs";
+import { Zpi } from "../dist/index.mjs";
 
 const RT = "bun";
 
@@ -9,8 +9,8 @@ const fakeFetch = async () =>
 	);
 
 try {
-	const client = new ZpiClient({ apiKey: "dummy", fetch: fakeFetch });
-	const out = await client.run("demo:x", "ping", {}, { method: "GET" });
+	const client = new Zpi({ apiKey: "dummy", fetch: fakeFetch });
+	const out = await client.run("demo:x/ping");
 	if (!out || out.ok !== true || Object.keys(out).length !== 1) {
 		console.error(`${RT} smoke FAIL: expected { ok: true }, got ${JSON.stringify(out)}`);
 		process.exit(1);

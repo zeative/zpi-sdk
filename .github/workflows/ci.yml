@@ -24,6 +24,9 @@ jobs:
       - name: Typecheck (tsc, legacy backstop)
         run: npm run typecheck:legacy
 
+      - name: Typecheck examples
+        run: npm run typecheck:examples
+
       - name: Build
         run: npm run build
 
@@ -42,8 +45,14 @@ jobs:
       - name: Size limit (gzip budget)
         run: npm run size
 
-      - name: Type-surface snapshot check (DX-03)
+      - name: Type-surface snapshot check
         run: npm run types:check
+
+      - name: Tests
+        run: npm test
+
+      - name: Docs reference real exports
+        run: npm run check:readme
 
   runtime:
     runs-on: ubuntu-latest

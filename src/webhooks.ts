@@ -1,9 +1,14 @@
-// Public `./webhooks` subpath entry — incoming-webhook verification helpers.
-// Web-standard crypto only; the lean `.` root never imports this.
-export { parseWebhook, verifyWebhook, WEBHOOK_EVENTS } from "./webhooks/verify";
-export type {
-	VerifyWebhookOpts,
-	ZpiWebhookEvent,
-	ZpiWebhookEventName,
+// `zpi-sdk/webhooks`: verify incoming webhook deliveries. Not part of the root bundle.
+export {
+	isValidWebhookSignature,
+	verifyWebhook,
+	WEBHOOK_EVENTS,
+	ZpiWebhookError,
 } from "./webhooks/verify";
-export { ZpiWebhookVerifyError } from "./core/errors";
+export type {
+	RawDelivery,
+	VerifyWebhookOptions,
+	WebhookEvent,
+	WebhookEventData,
+	WebhookEventName,
+} from "./webhooks/verify";
